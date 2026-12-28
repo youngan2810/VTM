@@ -1,0 +1,28 @@
+# =============================================================================
+# VTM-23.0 VCM Component Ablation Benchmark — Python Dependencies
+# =============================================================================
+# 1. Cai dat PyTorch CUDA phu hop voi GPU tren may phong 704E3 TRUOC:
+#    Vi du (CUDA 12.1):
+#      pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+#
+# 2. Cai dat cac thu vien chuan:
+#      pip install -r requirements.txt
+#
+# 3. Cai dat Detectron2 cho Faster R-CNN ResNeXt-101-32x8d FPN (chuan MPEG-VCM):
+#    Tren Windows (can Visual Studio C++ Build Tools + CUDA trung voi PyTorch):
+#      pip install --no-build-isolation "git+https://github.com/facebookresearch/detectron2.git"
+#    Tren Linux (Ubuntu):
+#      pip install --no-build-isolation "git+https://github.com/facebookresearch/detectron2.git"
+# =============================================================================
+
+pyyaml>=6.0
+numpy>=1.24,<2.0
+scipy>=1.10
+pandas>=2.0
+openpyxl>=3.1
+matplotlib>=3.7
+opencv-python>=4.8
+pillow>=10.0
+pycocotools>=2.0.7
+ultralytics>=8.1
+tqdm>=4.66

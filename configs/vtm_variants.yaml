@@ -1,0 +1,186 @@
+# =============================================================================
+# Cau hinh 3 che do VTM-23.0 va 17 bien the thanh phan (1 Anchor + 16 bien the)
+# Bam sat Phan 1, Bang 2, Bang 2b, Bang 2c cua Thuc_Nghiem_VCM_Standard_Codec.pdf
+# Da hieu chinh chinh xac ten co cua VTM-23.0 (EncAppCfg.cpp).
+# =============================================================================
+
+modes:
+  RA:
+    cfg_file: "cfg/encoder_randomaccess_vtm.cfg"
+    description: "Random Access (IntraPeriod = 32 mac dinh)"
+    base_flags:
+      - "--IntraPeriod=32"
+  AI:
+    cfg_file: "cfg/encoder_intra_vtm.cfg"
+    description: "All-Intra (moi khung la I-frame, TemporalSubsampleRatio=1 de khop tung khung voi RA/LD)"
+    base_flags:
+      - "--TemporalSubsampleRatio=1"
+  LD:
+    cfg_file: "cfg/encoder_lowdelay_P_vtm.cfg"
+    description: "Low-Delay P (IntraPeriod = -1)"
+    base_flags: []
+
+# Anh xa alias tu dong khi kiem tra `EncoderApp --help`
+flag_aliases:
+  DeblockingFilterDisable: ["LoopFilterDisable"]
+  LMCSEnable: ["LMCS", "LMCSFlag"]
+  MaxMTTHierarchyDepth: ["MaxMTTDepth"]
+  MaxMTTHierarchyDepthISliceL: ["MaxMTTDepthISliceL", "MaxMTTDepthI"]
+  MaxMTTHierarchyDepthISliceC: ["MaxMTTDepthISliceC"]
+  PerceptQPA: ["qpa"]
+
+variants:
+  - key: "anchor"
+    label: "VTM-23.0 mặc định (Anchor)"
+    short_label: "Anchor"
+    group: "Anchor"
+    modes: ["AI", "LD", "RA"]
+    flags: []
+    is_anchor: true
+    in_table_2b: true
+    in_table_2c: true
+
+  # ------------------------- 1. In-loop Filters ------------------------------
+  - key: "no_dbf"
+    label: "Tắt DBF (--DeblockingFilterDisable=1)"
+    short_label: "Tắt DBF"
+    group: "ILF"
+    modes: ["AI", "LD", "RA"]
+    flags: ["--DeblockingFilterDisable=1"]
+
+  - key: "no_sao"
+    label: "Tắt SAO (--SAO=0)"
+    short_label: "Tắt SAO"
+    group: "ILF"
+    modes: ["AI", "LD", "RA"]
+    flags: ["--SAO=0"]
+
+  - key: "no_alf"
+    label: "Tắt ALF (--ALF=0 --CCALF=0)"
+    short_label: "Tắt ALF"
+    group: "ILF"
+    modes: ["AI", "LD", "RA"]
+    flags: ["--ALF=0", "--CCALF=0"]
+
+  - key: "no_sao_alf"
+    label: "Tắt SAO + ALF (--SAO=0 --ALF=0 --CCALF=0)"
+    short_label: "Tắt SAO+ALF"
+    group: "ILF"
+    modes: ["AI", "LD", "RA"]
+    flags: ["--SAO=0", "--ALF=0", "--CCALF=0"]
+    in_table_2b: true
+    in_table_2c: true
+
+  # ------------------------- 5. Heavy Tool: LMCS -----------------------------
+  - key: "no_lmcs"
+    label: "Tắt LMCS (--LMCSEnable=0)"
+    short_label: "Tắt LMCS"
+    group: "Heavy"
+    modes: ["AI", "LD", "RA"]
+    flags: ["--LMCSEnable=0"]
+
+  # ------------------------- 2. Transform & Quant ----------------------------
+  - key: "no_mts"
+    label: "Tắt MTS (--MTS=0)"
+    short_label: "Tắt MTS"
+    group: "Transform"
+    modes: ["AI", "LD", "RA"]
+    flags: ["--MTS=0"]
+
+  # Note: encoder_lowdelay_P_vtm.cfg in VTM-23.0 defaults to LFNST=0, so --LFNST=0 applies to AI & RA
+  - key: "no_lfnst"
+    label: "Tắt LFNST (--LFNST=0)"
+    short_label: "Tắt LFNST"
+    group: "Transform"
+    modes: ["AI", "RA"]
+    flags: ["--LFNST=0"]
+
+  - key: "scaling_hvs"
+    label: "Đổi ScalingList (HVS vs. Flat)"
+    short_label: "ScalingList HVS"
+    group: "Transform"
+    modes: ["AI", "LD", "RA"]
+    scaling_list_file: "cfg/scaling_list/sample_scaling_list_file.txt"
+    flags: ["--ScalingList=1"]
+    in_table_2b: true
+    in_table_2c: true
+
+  # ------------------------- 3. Chroma ---------------------------------------
+  - key: "chroma_drop"
+    label: "Bỏ/giảm Chroma (Cb/Cr)"
+    short_label: "Bỏ/giảm Chroma"
+    group: "Chroma"
+    modes: ["AI", "LD", "RA"]
+    chroma_mode_dependent: true
+    flags: []
+    in_table_2b: true
+    in_table_2c: true
+
+  # ------------------------- 5. Heavy Tools: MIP / Affine --------------------
+  # Note: encoder_lowdelay_P_vtm.cfg in VTM-23.0 defaults to MIP=0, so --MIP=0 applies to AI & RA
+  - key: "no_mip"
+    label: "Tắt MIP (--MIP=0)"
+    short_label: "Tắt MIP"
+    group: "Heavy"
+    modes: ["AI", "RA"]
+    flags: ["--MIP=0"]
+
+  - key: "no_affine"
+    label: "Tắt Affine (--Affine=0)"
+    short_label: "Tắt Affine"
+    group: "Heavy"
+    modes: ["LD", "RA"]
+    flags: ["--Affine=0"]
+
+  # ------------------------- 4. GOP / Inter ----------------------------------
+  - key: "intraperiod_64"
+    label: "Đổi IntraPeriod (64 vs. 32)"
+    short_label: "IntraPeriod=64"
+    group: "GOP"
+    modes: ["RA"]
+    flags: ["--IntraPeriod=64"]
+
+  # ------------------------- 6. Partition (QTMT / CTU) -----------------------
+  - key: "mtt_depth_1"
+    label: "Giới hạn MTT (--MaxMTTDepth=1)"
+    short_label: "MTT=1"
+    group: "Partition"
+    modes: ["AI", "LD", "RA"]
+    flags:
+      - "--MaxMTTHierarchyDepth=1"
+      - "--MaxMTTHierarchyDepthISliceL=1"
+      - "--MaxMTTHierarchyDepthISliceC=1"
+    in_table_2b: true
+    in_table_2c: true
+
+  - key: "mtt_depth_0"
+    label: "Tắt MTT, chỉ giữ QT (--MaxMTTDepth=0)"
+    short_label: "MTT=0 (QT)"
+    group: "Partition"
+    modes: ["AI", "LD", "RA"]
+    flags:
+      - "--MaxMTTHierarchyDepth=0"
+      - "--MaxMTTHierarchyDepthISliceL=0"
+      - "--MaxMTTHierarchyDepthISliceC=0"
+      - "--MaxBTLumaISlice=8"
+      - "--MaxTTLumaISlice=8"
+      - "--MaxBTChromaISlice=8"
+      - "--MaxTTChromaISlice=8"
+      - "--MaxBTNonISlice=8"
+      - "--MaxTTNonISlice=8"
+
+  - key: "ctu_64"
+    label: "Thu nhỏ CTU (--CTUSize=64 vs. 128)"
+    short_label: "CTU=64"
+    group: "Partition"
+    modes: ["AI", "LD", "RA"]
+    flags: ["--CTUSize=64"]
+
+  # ------------------------- 7. PerceptQPA -----------------------------------
+  - key: "qpa_on"
+    label: "Bật QPA (--PerceptQPA=1 vs. mặc định 0)"
+    short_label: "Bật QPA"
+    group: "QPA"
+    modes: ["AI", "LD", "RA"]
+    flags: ["--PerceptQPA=1"]
+    in_table_2c: true

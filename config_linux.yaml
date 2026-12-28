@@ -1,0 +1,101 @@
+# =============================================================================
+# CAU HINH CHINH CHO LINUX (Ubuntu) — VTM-23.0 VCM Component Ablation Benchmark
+# Chay bang:
+#   python3 run_benchmark.py --config config_linux.yaml --mode RA --workers 8
+#   python3 analyze_and_plot.py --config config_linux.yaml
+# =============================================================================
+
+paths:
+  # Thu muc chua source VTM-23.0 (da build Release bang `bash setup_vtm23.sh`)
+  vtm_dir: "/home/user/VVCSoftware_VTM"
+  # De null de script tu dong tim EncoderAppStatic / DecoderAppStatic trong bin/
+  encoder_bin: null
+  decoder_bin: null
+
+  # Thu muc chua 18 file video goc .yuv cua SFU-HW-Objects-v1
+  yuv_dir: "/data/Datasets/SFU-HW-Objects-v1/yuv"
+
+  # Thu muc chua nhan GT (ho tro ca COCO JSON va thu muc Class_A..E/*.txt cua SFU)
+  ann_dir: "/data/Datasets/SFU-HW-Objects-v1/annotations"
+
+  # Thu muc luu ket qua (CSV, Excel, bieu do PNG, bitstreams .bin, metadata)
+  out_dir: "/data/vtm_vcm_results"
+
+  # Thu muc tam luu file rec.yuv trong luc cham diem (null -> <out_dir>/tmp_yuv)
+  # Meo Linux: neu may co RAM >= 32GB, co the tro sang "/dev/shm/vtm_tmp_yuv" de tang toc I/O!
+  tmp_yuv_dir: null
+
+experiment:
+  # Thu tu khuyen nghi: chay RA truoc (co du Bang 2b, 2c), sau do AI -> LD
+  modes: ["RA", "AI", "LD"]
+
+  # Dai 6 muc QP bat buoc theo PDF (co the ghi de bang --qps 27,32,37,42)
+  qps: [22, 27, 32, 37, 42, 47]
+
+  # So khung hinh nen moi video: 97 (dung lenh mau trang 4 PDF) hoac "full"
+  frames_mode: 97
+
+  # Cac nhom do phan giai HEVC/VVC CTC trong SFU-HW-Objects-v1
+  classes: ["A", "B", "C", "D", "E"]
+
+  # Che do danh gia nhom 3 (Chroma):
+  #   "chroma_400" -> tu trich kenh Y tam 4:0:0 + --InputChromaFormat=400 --ChromaFormatIDC=400 --DualITree=0
+  #   "qp_offset"  -> giu YUV 4:2:0 nhung tang manh QP mau (--CbQpOffset/--CrQpOffset)
+  chroma_mode: "chroma_400"
+  chroma_qp_offset: 6
+
+  # Tuy chon do sau chia nho dQP cho nhom 7 (PerceptQPA=1):
+  #   null -> giu mac dinh VTM-23.0 (QPA muc CTU, dung nguyen lenh --PerceptQPA=1 trong PDF)
+  #   4    -> bat them --MaxCuDQPSubdiv=4 (QPA min muc sub-CTU neu thay yeu cau)
+  qpa_max_cu_dqp_subdiv: null
+
+  # Chu ky khung I cho Anchor o che do Random Access (RA)
+  ra_intra_period: 32
+
+  # false: dung truc tiep rec.yuv tu EncoderApp -o (dung tieu chuan VTM)
+  # true:  giai ma lai tu file .bin bang DecoderAppStatic
+  use_decoder_app: false
+
+execution:
+  # So tien trinh EncoderAppStatic chay song song tren CPU (moi tien trinh --Threads=1)
+  workers: 8
+  threads_per_encoder: 1
+
+  # BAT BUOC true khi chay full tren phong lab de khong bao gio tran o cung
+  delete_rec_yuv: true
+  keep_bitstreams: true
+
+  # Thiet bi chay 3 model AI ("cuda" hoac "cpu")
+  device: "cuda"
+
+annotations:
+  format: "auto"
+  bt709_min_height: 720
+
+models:
+  faster_rcnn_x101:
+    enabled: true
+    display_name: "Faster R-CNN"
+    backend: "detectron2"
+    config_name: "COCO-Detection/faster_rcnn_X_101_32x8d_FPN_3x.yaml"
+    score_thresh: 0.05
+    run_on_modes: ["RA", "AI", "LD"]
+
+  yolov8x:
+    enabled: true
+    display_name: "YOLOv8x"
+    backend: "ultralytics_yolo"
+    weights: "yolov8x.pt"
+    conf: 0.001
+    iou: 0.65
+    imgsz: 1280
+    run_on_modes: ["RA"]
+
+  rtdetr:
+    enabled: true
+    display_name: "RT-DETR"
+    backend: "ultralytics_rtdetr"
+    weights: "rtdetr-x.pt"
+    conf: 0.001
+    imgsz: 640
+    run_on_modes: ["RA"]

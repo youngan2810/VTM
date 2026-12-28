@@ -1,0 +1,250 @@
+# =============================================================================
+# 18 chuoi video chuan SFU-HW-Objects-v1 (HEVC v1 CTC Class A - E)
+# Luu y: RaceHorses xuat hien o ca Class C (832x480) va Class D (416x240)
+# nen id luon kem do phan giai & fps de khong bao gio ghi de ket qua.
+# =============================================================================
+
+sequences:
+  # ------------------------- Class A (2560x1600, 30fps) ----------------------
+  - id: "Traffic_2560x1600_30"
+    name: "Traffic"
+    class: "A"
+    width: 2560
+    height: 1600
+    fps: 30
+    total_frames: 150
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "Traffic_2560x1600_30*.yuv"
+      - "Traffic*.yuv"
+
+  - id: "PeopleOnStreet_2560x1600_30"
+    name: "PeopleOnStreet"
+    class: "A"
+    width: 2560
+    height: 1600
+    fps: 30
+    total_frames: 150
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "PeopleOnStreet_2560x1600_30*.yuv"
+      - "PeopleOnStreet*.yuv"
+
+  # ------------------------- Class B (1920x1080) -----------------------------
+  - id: "BQTerrace_1920x1080_60"
+    name: "BQTerrace"
+    class: "B"
+    width: 1920
+    height: 1080
+    fps: 60
+    total_frames: 600
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "BQTerrace_1920x1080_60*.yuv"
+      - "BQTerrace*.yuv"
+
+  - id: "BasketballDrive_1920x1080_50"
+    name: "BasketballDrive"
+    class: "B"
+    width: 1920
+    height: 1080
+    fps: 50
+    total_frames: 500
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "BasketballDrive_1920x1080_50*.yuv"
+      - "BasketballDrive*.yuv"
+
+  - id: "Cactus_1920x1080_50"
+    name: "Cactus"
+    class: "B"
+    width: 1920
+    height: 1080
+    fps: 50
+    total_frames: 500
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "Cactus_1920x1080_50*.yuv"
+      - "Cactus*.yuv"
+
+  - id: "Kimono_1920x1080_24"
+    name: "Kimono"
+    aliases: ["Kimono1", "Kimono"]
+    class: "B"
+    width: 1920
+    height: 1080
+    fps: 24
+    total_frames: 240
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "Kimono1_1920x1080_24*.yuv"
+      - "Kimono_1920x1080_24*.yuv"
+      - "Kimono*.yuv"
+
+  - id: "ParkScene_1920x1080_24"
+    name: "ParkScene"
+    class: "B"
+    width: 1920
+    height: 1080
+    fps: 24
+    total_frames: 240
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "ParkScene_1920x1080_24*.yuv"
+      - "ParkScene*.yuv"
+
+  # ------------------------- Class C (832x480) -------------------------------
+  - id: "BQMall_832x480_60"
+    name: "BQMall"
+    class: "C"
+    width: 832
+    height: 480
+    fps: 60
+    total_frames: 600
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "BQMall_832x480_60*.yuv"
+      - "BQMall*.yuv"
+
+  - id: "BasketballDrill_832x480_50"
+    name: "BasketballDrill"
+    class: "C"
+    width: 832
+    height: 480
+    fps: 50
+    total_frames: 500
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "BasketballDrill_832x480_50*.yuv"
+      - "BasketballDrill*.yuv"
+
+  - id: "PartyScene_832x480_50"
+    name: "PartyScene"
+    class: "C"
+    width: 832
+    height: 480
+    fps: 50
+    total_frames: 500
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "PartyScene_832x480_50*.yuv"
+      - "PartyScene*.yuv"
+
+  - id: "RaceHorses_832x480_30"
+    name: "RaceHorsesC"
+    aliases: ["RaceHorses", "RaceHorsesC"]
+    class: "C"
+    width: 832
+    height: 480
+    fps: 30
+    total_frames: 300
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "RaceHorses_832x480_30*.yuv"
+      - "RaceHorsesC*.yuv"
+
+  # ------------------------- Class D (416x240) -------------------------------
+  - id: "BQSquare_416x240_60"
+    name: "BQSquare"
+    class: "D"
+    width: 416
+    height: 240
+    fps: 60
+    total_frames: 600
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "BQSquare_416x240_60*.yuv"
+      - "BQSquare*.yuv"
+
+  - id: "BasketballPass_416x240_50"
+    name: "BasketballPass"
+    class: "D"
+    width: 416
+    height: 240
+    fps: 50
+    total_frames: 500
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "BasketballPass_416x240_50*.yuv"
+      - "BasketballPass*.yuv"
+
+  - id: "BlowingBubbles_416x240_50"
+    name: "BlowingBubbles"
+    class: "D"
+    width: 416
+    height: 240
+    fps: 50
+    total_frames: 500
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "BlowingBubbles_416x240_50*.yuv"
+      - "BlowingBubbles*.yuv"
+
+  - id: "RaceHorses_416x240_30"
+    name: "RaceHorsesD"
+    aliases: ["RaceHorsesLow", "RaceHorses", "RaceHorsesD"]
+    class: "D"
+    width: 416
+    height: 240
+    fps: 30
+    total_frames: 300
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "RaceHorses_416x240_30*.yuv"
+      - "RaceHorsesLow*.yuv"
+      - "RaceHorsesD*.yuv"
+
+  # ------------------------- Class E (1280x720, 60fps) -----------------------
+  - id: "FourPeople_1280x720_60"
+    name: "FourPeople"
+    class: "E"
+    width: 1280
+    height: 720
+    fps: 60
+    total_frames: 600
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "FourPeople_1280x720_60*.yuv"
+      - "FourPeople*.yuv"
+
+  - id: "Johnny_1280x720_60"
+    name: "Johnny"
+    class: "E"
+    width: 1280
+    height: 720
+    fps: 60
+    total_frames: 600
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "Johnny_1280x720_60*.yuv"
+      - "Johnny*.yuv"
+
+  - id: "KristenAndSara_1280x720_60"
+    name: "KristenAndSara"
+    class: "E"
+    width: 1280
+    height: 720
+    fps: 60
+    total_frames: 600
+    bit_depth: 8
+    chroma_format: 420
+    filename_patterns:
+      - "KristenAndSara_1280x720_60*.yuv"
+      - "KristenAndSara*.yuv"

@@ -1,0 +1,48 @@
+# Large raw video / bitstream outputs (never commit to Git)
+*.yuv
+*.bin
+*.266
+*.vvc
+*.hevc
+
+# VTM reference software source & build outputs
+VVCSoftware_VTM/
+build/
+
+# Working & temporary directories
+results/bitstreams/
+results/tmp_yuv/
+tmp_yuv/
+bitstreams/
+test_artifacts/
+local_test/
+.venv_cuda/
+
+# Model weights & caches
+*.pt
+*.pth
+*.pkl
+*.onnx
+weights/
+.cache/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Keep small reproducible summaries trackable if desired:
+# !*.csv
+# !*.xlsx
+# !*.png
+# !run_metadata.json
