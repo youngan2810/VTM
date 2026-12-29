@@ -211,9 +211,16 @@ So với cờ ghi nháp ban đầu trong tài liệu đặc tả, bộ script n�
     ```
     Nén song song bằng `EncoderAppStatic`, tính `bpp`/`Enc Time`/`PSNR-Y`, tự xóa `rec.yuv`, giữ lại `.bin` và ghi `encode_manifest.csv` (có Auto-Resume).
   - *Pha 2 (trên GPU Linux / Kaggle T4×2, không cần file `.yuv` gốc):*
-    ```bash
-    python3 run_benchmark.py --config config_linux.yaml --mode RA --eval-only
-    ```
+    - Đóng gói đầu ra Pha 1 trên máy lab Ubuntu:
+      ```bash
+      bash pack_phase1_for_kaggle.sh
+      ```
+      Tạo file `/work/com6/vtm_phase1_bundle.tar.gz` (gồm `encode_manifest.csv`, `bitstreams/*.bin`, `SFU-HW-Objects-v1.zip`, `bin/DecoderApp`).
+    - Mở **`kaggle_phase2_eval.ipynb`** trên Kaggle (bật GPU **T4 × 2** hoặc P100, Internet On), upload file `.tar.gz` vào **Add Input** và bấm **Run All**. Notebook tự động chia tải 2 GPU, giải mã bằng `DecoderApp`, chấm đủ 3 mô hình AI đóng băng, chạy `analyze_and_plot.py` và đóng gói `vtm_phase2_results.tar.gz` để tải về.
+    - Hoặc chạy trực tiếp trên máy GPU Linux cục bộ:
+      ```bash
+      python3 run_benchmark.py --config config_linux.yaml --mode RA --eval-only
+      ```
     Tự đọc `encode_manifest.csv`, gọi `DecoderAppStatic` giải mã từng `.bin`, chấm đủ 3 mô hình AI đóng băng trên GPU, ghi đúng 11 cột vào `ket_qua_chi_tiet.csv` rồi xóa ngay file tạm.
 - **Auto-Resume:** Nếu mất điện / tắt máy giữa chừng, chỉ cần chạy lại **đúng câu lệnh cũ**. Script tự đọc `ket_qua_chi_tiet.csv` (hoặc `encode_manifest.csv`), bỏ qua toàn bộ lượt đã xong và chạy tiếp.
 - **Tiết kiệm ổ cứng:** File tạm `rec.yuv` (và `*_in400.yuv` khi nén `4:0:0`) bị xóa ngay sau khi chấm xong PSNR & AI; chỉ giữ file bitstream `.bin` và `.csv`.
