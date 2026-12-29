@@ -4,6 +4,9 @@
 *.266
 *.vvc
 *.hevc
+*.z01
+*.zip
+Dataset/
 
 # VTM reference software source & build outputs
 VVCSoftware_VTM/
