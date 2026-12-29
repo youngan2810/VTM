@@ -202,9 +202,20 @@ So với cờ ghi nháp ban đầu trong tài liệu đặc tả, bộ script n�
 
 ---
 
-## Phần D — An toàn vận hành & sản phẩm đầu ra
+## Phần D — An toàn vận hành, chế độ tách 2 pha CPU/GPU & sản phẩm đầu ra
 
-- **Auto-Resume:** Nếu mất điện / tắt máy giữa chừng, chỉ cần chạy lại **đúng câu lệnh cũ**. Script tự đọc `ket_qua_chi_tiet.csv`, bỏ qua toàn bộ lượt đã xong và chạy tiếp.
+- **Chế độ tách 2 pha (`--encode-only` → `--eval-only`) cho máy PC không có GPU NVIDIA:**
+  - *Pha 1 (trên PC CPU-only, chỉ cần `numpy` + `pyyaml`):*
+    ```bash
+    bash run_linux_tmux.sh RA 10 config_linux.yaml --encode-only
+    ```
+    Nén song song bằng `EncoderAppStatic`, tính `bpp`/`Enc Time`/`PSNR-Y`, tự xóa `rec.yuv`, giữ lại `.bin` và ghi `encode_manifest.csv` (có Auto-Resume).
+  - *Pha 2 (trên GPU Linux / Kaggle T4×2, không cần file `.yuv` gốc):*
+    ```bash
+    python3 run_benchmark.py --config config_linux.yaml --mode RA --eval-only
+    ```
+    Tự đọc `encode_manifest.csv`, gọi `DecoderAppStatic` giải mã từng `.bin`, chấm đủ 3 mô hình AI đóng băng trên GPU, ghi đúng 11 cột vào `ket_qua_chi_tiet.csv` rồi xóa ngay file tạm.
+- **Auto-Resume:** Nếu mất điện / tắt máy giữa chừng, chỉ cần chạy lại **đúng câu lệnh cũ**. Script tự đọc `ket_qua_chi_tiet.csv` (hoặc `encode_manifest.csv`), bỏ qua toàn bộ lượt đã xong và chạy tiếp.
 - **Tiết kiệm ổ cứng:** File tạm `rec.yuv` (và `*_in400.yuv` khi nén `4:0:0`) bị xóa ngay sau khi chấm xong PSNR & AI; chỉ giữ file bitstream `.bin` và `.csv`.
 - **Tái sử dụng `.bin`:** Khi bổ sung thêm mô hình AI mới mà `.bin` đã có sẵn, script tự gọi `DecoderApp` giải mã lại (< 1 giây) thay vì nén lại bằng `EncoderApp`.
 - **Các file kết quả xuất ra trong `out_dir`:**

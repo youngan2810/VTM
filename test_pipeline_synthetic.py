@@ -410,12 +410,108 @@ def test_full_analysis_and_plots() -> None:
     print(f"[PASS] test_full_analysis_and_plots ({len(rows)} rows -> Excel 4 sheets + 3 PNG 300 dpi)")
 
 
+def test_two_phase_encode_eval_only() -> None:
+    """Verify --encode-only manifest generation, Auto-Resume skip, and --eval-only decoding without raw .yuv."""
+    import run_benchmark as rb
+    from unittest import mock
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_p = Path(tmp)
+        out_dir = tmp_p / "out"
+        yuv_dir = tmp_p / "yuv"
+        ann_dir = tmp_p / "ann"
+        yuv_dir.mkdir()
+        (ann_dir / "BQSquare_416x240_60").mkdir(parents=True)
+
+        w, h, n = 64, 48, 2
+        frames = [
+            (np.full((h, w), 120, dtype=np.uint8), np.full((h // 2, w // 2), 128, dtype=np.uint8), np.full((h // 2, w // 2), 128, dtype=np.uint8))
+            for _ in range(n)
+        ]
+        orig_yuv = yuv_dir / "BQSquare_416x240_60.yuv"
+        write_yuv_frames(orig_yuv, frames, chroma_format=420)
+        (ann_dir / "BQSquare_416x240_60" / "00000.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+
+        bin_file = out_dir / "bitstreams" / "RA" / "anchor" / "BQSquare_416x240_60__RA__anchor__QP32.bin"
+        rec_file = out_dir / "tmp_yuv" / "BQSquare_416x240_60__RA__anchor__QP32_rec.yuv"
+        bin_file.parent.mkdir(parents=True, exist_ok=True)
+        rec_file.parent.mkdir(parents=True, exist_ok=True)
+
+        cfg = {
+            "paths": {"vtm_dir": str(tmp_p), "yuv_dir": str(yuv_dir), "ann_dir": str(ann_dir), "out_dir": str(out_dir), "tmp_yuv_dir": None},
+            "experiment": {"use_decoder_app": False, "qps": [32]},
+            "execution": {"workers": 1, "delete_rec_yuv": True, "keep_bitstreams": True, "device": "cpu"},
+            "annotations": {"format": "auto", "bt709_min_height": 720},
+            "models": {"faster_rcnn_x101": {"enabled": True, "display_name": "Faster R-CNN", "backend": "detectron2", "run_on_modes": ["RA"]}},
+        }
+        seq = {"id": "BQSquare_416x240_60", "name": "BQSquare", "class": "D", "width": w, "height": h, "fps": 60, "total_frames": 2, "bit_depth": 8, "chroma_format": 420}
+        job = {
+            "seq": seq, "seq_id": seq["id"], "mode": "RA", "variant_key": "anchor",
+            "variant_label": "VTM-23.0 mặc định (Anchor)", "qp": 32, "num_frames": n,
+            "yuv_path": orig_yuv, "tmp_in400_path": None, "needs_y400": False,
+            "bin_path": bin_file, "rec_yuv_path": rec_file, "log_path": out_dir / "logs" / "a.log",
+            "rec_chroma": 420, "command": ["echo"], "models": [("faster_rcnn_x101", cfg["models"]["faster_rcnn_x101"])],
+        }
+        manifest_path = out_dir / "encode_manifest.csv"
+        csv_path = out_dir / "ket_qua_chi_tiet.csv"
+
+        def fake_encode(**kwargs):
+            kwargs["bin_path"].write_bytes(b"FAKEBIN1234")
+            write_yuv_frames(kwargs["rec_yuv_path"], frames, chroma_format=420)
+            from src.vtm_runner import EncodeResult
+            return EncodeResult(
+                sequence_id=kwargs["sequence_id"], mode=kwargs["mode"], variant_key=kwargs["variant_key"],
+                qp=kwargs["qp"], bin_path=kwargs["bin_path"], rec_yuv_path=kwargs["rec_yuv_path"],
+                rec_chroma_format=420, bin_bytes=11, bpp=compute_bpp(11, w, h, n),
+                enc_time_sec=1.25, vtm_reported_time_sec=1.2, command=["echo"],
+            )
+
+        with mock.patch.object(rb, "run_encode_job", side_effect=fake_encode) as m_enc:
+            assert rb._execute_encode_only([job], cfg, manifest_path, None, overwrite=True, is_smoke_test=False) == 0
+            assert m_enc.call_count == 1
+            assert not rec_file.exists(), "rec.yuv should be deleted immediately in --encode-only"
+            assert manifest_path.is_file()
+            # Auto-Resume must skip already-encoded job
+            assert rb._execute_encode_only([job], cfg, manifest_path, None, overwrite=False, is_smoke_test=False) == 0
+            assert m_enc.call_count == 1
+
+        # Remove raw .yuv completely to prove --eval-only never needs raw .yuv
+        orig_yuv.unlink()
+
+        class FakeDet:
+            def evaluate_yuv_video(self, **kwargs):
+                assert Path(kwargs["rec_yuv_path"]).is_file()
+                return {"mAP": 0.55, "AP_S": 0.33}
+
+        def fake_decode(**kwargs):
+            write_yuv_frames(kwargs["rec_yuv_path"], frames, chroma_format=420)
+
+        fake_dec_bin = tmp_p / "DecoderAppStatic"
+        fake_dec_bin.write_bytes(b"")
+        with mock.patch.object(rb, "decode_existing_bitstream", side_effect=fake_decode), \
+             mock.patch("src.ai_detectors.create_detector", return_value=FakeDet()), \
+             mock.patch("src.ai_detectors.load_sfu_annotations", return_value=object()):
+            rc = rb._execute_eval_only(
+                cfg=cfg, seq_cfg={"sequences": [seq]}, modes=["RA"], class_filter={"D"},
+                seq_filter=None, var_filter=None, qps=[32], model_filter=None,
+                manifest_path=manifest_path, csv_path=csv_path, decoder_bin=fake_dec_bin, overwrite=True,
+            )
+            assert rc == 0
+        df = pd.read_csv(csv_path, encoding="utf-8-sig")
+        assert list(df.columns) == CSV_COLUMNS and len(df) == 1
+        assert abs(float(df.iloc[0]["mAP"]) - 0.55) < 1e-5
+        assert float(df.iloc[0]["PSNR (dB)"]) >= 99.0
+        assert not (out_dir / "tmp_yuv" / "BQSquare_416x240_60__RA__anchor__QP32_eval_rec.yuv").exists()
+    print("[PASS] test_two_phase_encode_eval_only")
+
+
 def main() -> int:
     _setup_utf8_stdout()
     test_yuv_and_psnr()
     test_coco_and_yolo_eval()
     test_bdrate_and_vtm_runner()
     test_full_analysis_and_plots()
+    test_two_phase_encode_eval_only()
     print("\nALL SYNTHETIC PIPELINE TESTS PASSED!")
     return 0
 

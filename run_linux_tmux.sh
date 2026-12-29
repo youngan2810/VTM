@@ -15,6 +15,8 @@ set -euo pipefail
 MODE="${1:-RA}"
 WORKERS="${2:-8}"
 CONFIG="${3:-config_linux.yaml}"
+shift 3 2>/dev/null || true
+EXTRA_ARGS="$*"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SESSION="vtm_vcm_${MODE}"
 LOG_FILE="${SCRIPT_DIR}/run_${MODE}.log"
@@ -25,7 +27,7 @@ else
     PYTHON_BIN="$(command -v python3)"
 fi
 
-CMD="cd '${SCRIPT_DIR}' && '${PYTHON_BIN}' -u run_benchmark.py --config '${CONFIG}' --mode '${MODE}' --workers '${WORKERS}' 2>&1 | tee -a '${LOG_FILE}'"
+CMD="cd '${SCRIPT_DIR}' && '${PYTHON_BIN}' -u run_benchmark.py --config '${CONFIG}' --mode '${MODE}' --workers '${WORKERS}' ${EXTRA_ARGS} 2>&1 | tee -a '${LOG_FILE}'"
 
 if command -v tmux >/dev/null 2>&1; then
     if tmux has-session -t "$SESSION" 2>/dev/null; then
