@@ -375,16 +375,95 @@ def evaluate_coco_detections(
     return {"mAP": mAP, "AP_S": ap_s}
 
 
+def _parse_cuda_index(device: str) -> Optional[int]:
+    if not device or not device.startswith("cuda"):
+        return None
+    if ":" in device:
+        try:
+            return int(device.split(":", 1)[1])
+        except ValueError:
+            return 0
+    return 0
+
+
+def _autocast_ctx(device: str, enabled: bool):
+    if not enabled or not device.startswith("cuda"):
+        return contextlib.nullcontext()
+    import torch
+
+    if not torch.cuda.is_available():
+        return contextlib.nullcontext()
+    if hasattr(torch, "amp") and hasattr(torch.amp, "autocast"):
+        return torch.amp.autocast("cuda", dtype=torch.float16)
+    return torch.cuda.amp.autocast(dtype=torch.float16)
+
+
+def decode_yuv_to_rgb_frames(
+    rec_yuv_path: str | Path,
+    width: int,
+    height: int,
+    num_frames: int,
+    chroma_format: int,
+    bit_depth: int,
+    bt709_min_height: int = 720,
+) -> List[np.ndarray]:
+    """Decode reconstructed YUV frames to uint8 RGB once for reuse across multiple detectors."""
+    frames: List[np.ndarray] = []
+    for y, u, v in iter_yuv_frames(
+        rec_yuv_path, width, height, num_frames, chroma_format=chroma_format, bit_depth=bit_depth
+    ):
+        frames.append(
+            yuv_frame_to_rgb(
+                y, u, v, chroma_format=chroma_format, bit_depth=bit_depth, bt709_min_height=bt709_min_height
+            )
+        )
+    return frames
+
+
 class BaseFrozenDetector(ABC):
     """Abstract base class for strictly frozen object detection models."""
 
-    def __init__(self, display_name: str, device: str = "cuda") -> None:
+    def __init__(
+        self,
+        display_name: str,
+        device: str = "cuda",
+        batch_size: int = 1,
+        use_fp16: bool = True,
+    ) -> None:
         self.display_name = display_name
         self.device = device
+        self.batch_size = max(1, int(batch_size))
+        self.use_fp16 = bool(use_fp16)
 
     @abstractmethod
     def predict_frame(self, rgb_uint8: np.ndarray, image_id: int) -> List[Dict[str, Any]]:
         """Run inference on one uint8 RGB image (H, W, 3) and return COCO detection dicts."""
+
+    def predict_batch(
+        self,
+        rgb_frames: Sequence[np.ndarray],
+        image_ids: Sequence[int],
+    ) -> List[Dict[str, Any]]:
+        """Run inference on a batch of uint8 RGB frames and return COCO detection dicts."""
+        dets: List[Dict[str, Any]] = []
+        for rgb, img_id in zip(rgb_frames, image_ids):
+            dets.extend(self.predict_frame(rgb, image_id=int(img_id)))
+        return dets
+
+    def evaluate_rgb_frames(
+        self,
+        rgb_frames: Sequence[np.ndarray],
+        coco_gt: COCO,
+    ) -> Dict[str, float]:
+        """Run batched frozen inference on pre-decoded uint8 RGB frames and return COCO mAP/AP_S."""
+        preds: List[Dict[str, Any]] = []
+        bs = max(1, self.batch_size)
+        n = len(rgb_frames)
+        for start in range(0, n, bs):
+            chunk = rgb_frames[start : start + bs]
+            ids = list(range(start, start + len(chunk)))
+            preds.extend(self.predict_batch(chunk, image_ids=ids))
+        return evaluate_coco_detections(coco_gt, preds)
 
     def evaluate_yuv_video(
         self,
@@ -397,13 +476,23 @@ class BaseFrozenDetector(ABC):
         coco_gt: COCO,
         bt709_min_height: int = 720,
     ) -> Dict[str, float]:
-        """Stream frames from reconstructed YUV, run frozen inference, and return COCO mAP/AP_S."""
+        """Stream frames from reconstructed YUV in batches, run frozen inference, and return COCO mAP/AP_S."""
         preds: List[Dict[str, Any]] = []
+        bs = max(1, self.batch_size)
+        buf_frames: List[np.ndarray] = []
+        buf_ids: List[int] = []
         for fidx, (y, u, v) in enumerate(
             iter_yuv_frames(rec_yuv_path, width, height, num_frames, chroma_format=chroma_format, bit_depth=bit_depth)
         ):
             rgb = yuv_frame_to_rgb(y, u, v, chroma_format=chroma_format, bit_depth=bit_depth, bt709_min_height=bt709_min_height)
-            preds.extend(self.predict_frame(rgb, image_id=fidx))
+            buf_frames.append(rgb)
+            buf_ids.append(fidx)
+            if len(buf_frames) >= bs:
+                preds.extend(self.predict_batch(buf_frames, image_ids=buf_ids))
+                buf_frames.clear()
+                buf_ids.clear()
+        if buf_frames:
+            preds.extend(self.predict_batch(buf_frames, image_ids=buf_ids))
         return evaluate_coco_detections(coco_gt, preds)
 
 
@@ -416,8 +505,12 @@ class FasterRCNNX101Detector(BaseFrozenDetector):
         config_name: str = "COCO-Detection/faster_rcnn_X_101_32x8d_FPN_3x.yaml",
         score_thresh: float = 0.05,
         device: str = "cuda",
+        batch_size: int = 6,
+        use_fp16: bool = True,
     ) -> None:
-        super().__init__(display_name=display_name, device=device)
+        super().__init__(display_name=display_name, device=device, batch_size=batch_size, use_fp16=use_fp16)
+        import torch
+
         try:
             from detectron2 import model_zoo
             from detectron2.config import get_cfg
@@ -431,6 +524,10 @@ class FasterRCNNX101Detector(BaseFrozenDetector):
                 '  pip install --no-build-isolation "git+https://github.com/facebookresearch/detectron2.git"'
             ) from exc
 
+        dev_idx = _parse_cuda_index(device)
+        if dev_idx is not None and torch.cuda.is_available():
+            torch.cuda.set_device(dev_idx)
+
         cfg = get_cfg()
         cfg.merge_from_file(model_zoo.get_config_file(config_name))
         cfg.MODEL.WEIGHTS = model_zoo.get_checkpoint_url(config_name)
@@ -440,33 +537,62 @@ class FasterRCNNX101Detector(BaseFrozenDetector):
         self.predictor.model.eval()
         for p in self.predictor.model.parameters():
             p.requires_grad_(False)
+        self._torch = torch
+        self._fp16_warned = False
 
-    def predict_frame(self, rgb_uint8: np.ndarray, image_id: int) -> List[Dict[str, Any]]:
-        import torch
-
-        bgr = rgb_uint8[:, :, ::-1].copy()
-        with torch.no_grad():
-            outputs = self.predictor(bgr)["instances"].to("cpu")
-
-        if len(outputs) == 0:
+    def predict_batch(
+        self,
+        rgb_frames: Sequence[np.ndarray],
+        image_ids: Sequence[int],
+    ) -> List[Dict[str, Any]]:
+        if not rgb_frames:
             return []
+        torch = self._torch
+        batched_inputs = []
+        for rgb in rgb_frames:
+            bgr = rgb[:, :, ::-1]
+            h, w = bgr.shape[:2]
+            img = self.predictor.aug.get_transform(bgr).apply_image(bgr)
+            tensor = torch.as_tensor(img.astype("float32").transpose(2, 0, 1))
+            batched_inputs.append({"image": tensor, "height": h, "width": w})
 
-        boxes = outputs.pred_boxes.tensor.numpy()
-        scores = outputs.scores.numpy()
-        classes = outputs.pred_classes.numpy()
+        try:
+            with torch.no_grad(), _autocast_ctx(self.device, self.use_fp16):
+                raw_outputs = self.predictor.model(batched_inputs)
+        except RuntimeError as exc:
+            if not self.use_fp16:
+                raise
+            if not self._fp16_warned:
+                print(f"[WARN] {self.display_name} FP16 failed ({exc}); falling back to FP32.")
+                self._fp16_warned = True
+            self.use_fp16 = False
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            with torch.no_grad():
+                raw_outputs = self.predictor.model(batched_inputs)
 
         dets: List[Dict[str, Any]] = []
-        for (x1, y1, x2, y2), score, cls_idx in zip(boxes, scores, classes):
-            idx = int(cls_idx)
-            if not (0 <= idx < len(COCO80_TO_COCO91)):
+        for img_id, out in zip(image_ids, raw_outputs):
+            instances = out["instances"].to("cpu")
+            if len(instances) == 0:
                 continue
-            dets.append({
-                "image_id": int(image_id),
-                "category_id": COCO80_TO_COCO91[idx],
-                "bbox": [float(x1), float(y1), float(x2 - x1), float(y2 - y1)],
-                "score": float(score),
-            })
+            boxes = instances.pred_boxes.tensor.float().numpy()
+            scores = instances.scores.float().numpy()
+            classes = instances.pred_classes.numpy()
+            for (x1, y1, x2, y2), score, cls_idx in zip(boxes, scores, classes):
+                idx = int(cls_idx)
+                if not (0 <= idx < len(COCO80_TO_COCO91)):
+                    continue
+                dets.append({
+                    "image_id": int(img_id),
+                    "category_id": COCO80_TO_COCO91[idx],
+                    "bbox": [float(x1), float(y1), float(x2 - x1), float(y2 - y1)],
+                    "score": float(score),
+                })
         return dets
+
+    def predict_frame(self, rgb_uint8: np.ndarray, image_id: int) -> List[Dict[str, Any]]:
+        return self.predict_batch([rgb_uint8], [image_id])
 
 
 class UltralyticsFrozenDetector(BaseFrozenDetector):
@@ -481,10 +607,21 @@ class UltralyticsFrozenDetector(BaseFrozenDetector):
         iou: Optional[float] = 0.65,
         imgsz: int = 1280,
         device: str = "cuda",
+        batch_size: int = 8,
+        use_fp16: bool = True,
     ) -> None:
-        super().__init__(display_name=display_name, device=device)
+        super().__init__(display_name=display_name, device=device, batch_size=batch_size, use_fp16=use_fp16)
         import torch
         from ultralytics import RTDETR, YOLO
+
+        dev_idx = _parse_cuda_index(device)
+        if dev_idx is not None and torch.cuda.is_available():
+            torch.cuda.set_device(dev_idx)
+            self._ultralytics_device: Any = dev_idx
+        elif device.startswith("cuda") and torch.cuda.is_available():
+            self._ultralytics_device = 0
+        else:
+            self._ultralytics_device = "cpu"
 
         self.conf = float(conf)
         self.iou = iou
@@ -502,41 +639,68 @@ class UltralyticsFrozenDetector(BaseFrozenDetector):
             for p in self.model.model.parameters():
                 p.requires_grad_(False)
         self._torch = torch
+        self._fp16_warned = False
 
-    def predict_frame(self, rgb_uint8: np.ndarray, image_id: int) -> List[Dict[str, Any]]:
-        bgr = rgb_uint8[:, :, ::-1].copy()
+    def predict_batch(
+        self,
+        rgb_frames: Sequence[np.ndarray],
+        image_ids: Sequence[int],
+    ) -> List[Dict[str, Any]]:
+        if not rgb_frames:
+            return []
+        bgr_list = [rgb[:, :, ::-1].copy() for rgb in rgb_frames]
+        use_half = bool(self.use_fp16 and self.device.startswith("cuda") and self._torch.cuda.is_available())
         kwargs: Dict[str, Any] = {
-            "source": bgr,
+            "source": bgr_list,
             "conf": self.conf,
             "imgsz": self.imgsz,
-            "device": self.device,
+            "device": self._ultralytics_device,
+            "half": use_half,
+            "batch": len(bgr_list),
             "verbose": False,
         }
         if self.iou is not None and self.backend == "ultralytics_yolo":
             kwargs["iou"] = float(self.iou)
 
-        with self._torch.no_grad():
-            results = self.model.predict(**kwargs)
-
-        if not results or results[0].boxes is None or len(results[0].boxes) == 0:
-            return []
-
-        boxes = results[0].boxes
-        xyxy = boxes.xyxy.detach().cpu().numpy()
-        confs = boxes.conf.detach().cpu().numpy()
-        clss = boxes.cls.detach().cpu().numpy().astype(int)
+        try:
+            with self._torch.no_grad():
+                results = self.model.predict(**kwargs)
+        except RuntimeError as exc:
+            if not use_half:
+                raise
+            if not self._fp16_warned:
+                print(f"[WARN] {self.display_name} FP16 failed ({exc}); falling back to FP32.")
+                self._fp16_warned = True
+            self.use_fp16 = False
+            kwargs["half"] = False
+            if self._torch.cuda.is_available():
+                self._torch.cuda.empty_cache()
+            with self._torch.no_grad():
+                results = self.model.predict(**kwargs)
 
         dets: List[Dict[str, Any]] = []
-        for (x1, y1, x2, y2), score, cls_idx in zip(xyxy, confs, clss):
-            if not (0 <= cls_idx < len(COCO80_TO_COCO91)):
+        if not results:
+            return dets
+        for img_id, res in zip(image_ids, results):
+            if res.boxes is None or len(res.boxes) == 0:
                 continue
-            dets.append({
-                "image_id": int(image_id),
-                "category_id": COCO80_TO_COCO91[cls_idx],
-                "bbox": [float(x1), float(y1), float(x2 - x1), float(y2 - y1)],
-                "score": float(score),
-            })
+            boxes = res.boxes
+            xyxy = boxes.xyxy.detach().cpu().float().numpy()
+            confs = boxes.conf.detach().cpu().float().numpy()
+            clss = boxes.cls.detach().cpu().numpy().astype(int)
+            for (x1, y1, x2, y2), score, cls_idx in zip(xyxy, confs, clss):
+                if not (0 <= cls_idx < len(COCO80_TO_COCO91)):
+                    continue
+                dets.append({
+                    "image_id": int(img_id),
+                    "category_id": COCO80_TO_COCO91[cls_idx],
+                    "bbox": [float(x1), float(y1), float(x2 - x1), float(y2 - y1)],
+                    "score": float(score),
+                })
         return dets
+
+    def predict_frame(self, rgb_uint8: np.ndarray, image_id: int) -> List[Dict[str, Any]]:
+        return self.predict_batch([rgb_uint8], [image_id])
 
 
 class TorchvisionFasterRCNNDetector(BaseFrozenDetector):
@@ -547,13 +711,19 @@ class TorchvisionFasterRCNNDetector(BaseFrozenDetector):
         display_name: str,
         score_thresh: float = 0.05,
         device: str = "cuda",
+        batch_size: int = 6,
+        use_fp16: bool = True,
     ) -> None:
-        super().__init__(display_name=display_name, device=device)
+        super().__init__(display_name=display_name, device=device, batch_size=batch_size, use_fp16=use_fp16)
         import torch
         from torchvision.models.detection import (
             FasterRCNN_ResNet50_FPN_V2_Weights,
             fasterrcnn_resnet50_fpn_v2,
         )
+
+        dev_idx = _parse_cuda_index(device)
+        if dev_idx is not None and torch.cuda.is_available():
+            torch.cuda.set_device(dev_idx)
 
         self.score_thresh = float(score_thresh)
         weights = FasterRCNN_ResNet50_FPN_V2_Weights.DEFAULT
@@ -563,48 +733,80 @@ class TorchvisionFasterRCNNDetector(BaseFrozenDetector):
         for p in self.model.parameters():
             p.requires_grad_(False)
         self._torch = torch
+        self._fp16_warned = False
 
-    def predict_frame(self, rgb_uint8: np.ndarray, image_id: int) -> List[Dict[str, Any]]:
-        tensor = self._torch.from_numpy(rgb_uint8).permute(2, 0, 1).float().div(255.0).to(self.device)
-        with self._torch.no_grad():
-            out = self.model([tensor])[0]
-
-        boxes = out["boxes"].detach().cpu().numpy()
-        scores = out["scores"].detach().cpu().numpy()
-        labels = out["labels"].detach().cpu().numpy().astype(int)
+    def predict_batch(
+        self,
+        rgb_frames: Sequence[np.ndarray],
+        image_ids: Sequence[int],
+    ) -> List[Dict[str, Any]]:
+        if not rgb_frames:
+            return []
+        torch = self._torch
+        tensors = [
+            torch.from_numpy(rgb).permute(2, 0, 1).float().div(255.0).to(self.device)
+            for rgb in rgb_frames
+        ]
+        try:
+            with torch.no_grad(), _autocast_ctx(self.device, self.use_fp16):
+                outputs = self.model(tensors)
+        except RuntimeError as exc:
+            if not self.use_fp16:
+                raise
+            if not self._fp16_warned:
+                print(f"[WARN] {self.display_name} FP16 failed ({exc}); falling back to FP32.")
+                self._fp16_warned = True
+            self.use_fp16 = False
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            with torch.no_grad():
+                outputs = self.model(tensors)
 
         dets: List[Dict[str, Any]] = []
-        for (x1, y1, x2, y2), score, cid in zip(boxes, scores, labels):
-            if int(cid) not in COCO91_SET or float(score) < self.score_thresh:
-                continue
-            # Torchvision COCO labels are already COCO-91 (1..90)
-            dets.append({
-                "image_id": int(image_id),
-                "category_id": int(cid),
-                "bbox": [float(x1), float(y1), float(x2 - x1), float(y2 - y1)],
-                "score": float(score),
-            })
+        for img_id, out in zip(image_ids, outputs):
+            boxes = out["boxes"].detach().cpu().float().numpy()
+            scores = out["scores"].detach().cpu().float().numpy()
+            labels = out["labels"].detach().cpu().numpy().astype(int)
+            for (x1, y1, x2, y2), score, cid in zip(boxes, scores, labels):
+                if int(cid) not in COCO91_SET or float(score) < self.score_thresh:
+                    continue
+                # Torchvision COCO labels are already COCO-91 (1..90)
+                dets.append({
+                    "image_id": int(img_id),
+                    "category_id": int(cid),
+                    "bbox": [float(x1), float(y1), float(x2 - x1), float(y2 - y1)],
+                    "score": float(score),
+                })
         return dets
+
+    def predict_frame(self, rgb_uint8: np.ndarray, image_id: int) -> List[Dict[str, Any]]:
+        return self.predict_batch([rgb_uint8], [image_id])
 
 
 def create_detector(model_key: str, model_cfg: dict, device: str = "cuda") -> BaseFrozenDetector:
     """Instantiate one frozen detector from config.yaml."""
     backend = model_cfg["backend"]
     display_name = model_cfg["display_name"]
+    use_fp16 = bool(model_cfg.get("use_fp16", True))
     if backend == "detectron2":
         return FasterRCNNX101Detector(
             display_name=display_name,
             config_name=model_cfg["config_name"],
             score_thresh=float(model_cfg.get("score_thresh", 0.05)),
             device=device,
+            batch_size=int(model_cfg.get("batch_size", 6)),
+            use_fp16=use_fp16,
         )
     if backend == "torchvision_fasterrcnn":
         return TorchvisionFasterRCNNDetector(
             display_name=display_name,
             score_thresh=float(model_cfg.get("score_thresh", 0.05)),
             device=device,
+            batch_size=int(model_cfg.get("batch_size", 6)),
+            use_fp16=use_fp16,
         )
     if backend in ("ultralytics_yolo", "ultralytics_rtdetr"):
+        default_bs = 16 if backend == "ultralytics_rtdetr" else 8
         return UltralyticsFrozenDetector(
             display_name=display_name,
             backend=backend,
@@ -613,6 +815,8 @@ def create_detector(model_key: str, model_cfg: dict, device: str = "cuda") -> Ba
             iou=model_cfg.get("iou"),
             imgsz=int(model_cfg.get("imgsz", 640)),
             device=device,
+            batch_size=int(model_cfg.get("batch_size", default_bs)),
+            use_fp16=use_fp16,
         )
     raise ValueError(f"Unknown detector backend '{backend}' for model '{model_key}'.")
 

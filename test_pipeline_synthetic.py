@@ -505,6 +505,137 @@ def test_two_phase_encode_eval_only() -> None:
     print("[PASS] test_two_phase_encode_eval_only")
 
 
+def test_table2b_scoping_sharding_and_rgb_batching() -> None:
+    """Verify only_table_2b scoping, balanced 2-GPU shard split, 1x RGB decode, and batch parity."""
+    import run_benchmark as rb
+    from src.ai_detectors import BaseFrozenDetector, decode_yuv_to_rgb_frames
+    from unittest import mock
+
+    var_cfg = yaml.safe_load((BENCH_ROOT / "configs" / "vtm_variants.yaml").read_text(encoding="utf-8"))
+    t2b_keys = rb._get_table_2b_keys(var_cfg)
+    assert t2b_keys == {"anchor", "no_sao_alf", "scaling_hvs", "chroma_drop", "mtt_depth_1"}, t2b_keys
+
+    models_cfg = {
+        "faster_rcnn_x101": {"enabled": True, "display_name": "Faster R-CNN", "run_on_modes": ["RA", "AI", "LD"]},
+        "yolov8x": {"enabled": True, "display_name": "YOLOv8x", "run_on_modes": ["RA"], "only_table_2b": True},
+        "rtdetr": {"enabled": True, "display_name": "RT-DETR", "run_on_modes": ["RA"], "only_table_2b": True},
+    }
+    sel_anchor = [k for k, _ in rb._select_models_for_mode(models_cfg, "RA", None, "anchor", t2b_keys)]
+    sel_nodbf = [k for k, _ in rb._select_models_for_mode(models_cfg, "RA", None, "no_dbf", t2b_keys)]
+    assert sel_anchor == ["faster_rcnn_x101", "yolov8x", "rtdetr"], sel_anchor
+    assert sel_nodbf == ["faster_rcnn_x101"], sel_nodbf
+
+    # Verify balanced 2-shard eval split across 4 bitstreams (2 seqs x 2 variants)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_p = Path(tmp)
+        out_dir = tmp_p / "out"
+        ann_dir = tmp_p / "ann"
+        out_dir.mkdir()
+        ann_dir.mkdir()
+        w, h, n = 64, 48, 5
+        frames = [
+            (np.full((h, w), 100 + k * 5, dtype=np.uint8), np.full((h // 2, w // 2), 128, dtype=np.uint8), np.full((h // 2, w // 2), 128, dtype=np.uint8))
+            for k in range(n)
+        ]
+        manifest_path = out_dir / "encode_manifest.csv"
+        seqs = [
+            {"id": "SeqSmall_64x48_30", "name": "SeqSmall", "class": "D", "width": w, "height": h, "fps": 30, "total_frames": n, "bit_depth": 8, "chroma_format": 420},
+            {"id": "SeqBig_64x48_60", "name": "SeqBig", "class": "E", "width": w, "height": h, "fps": 60, "total_frames": n, "bit_depth": 8, "chroma_format": 420},
+        ]
+        rows_m = []
+        for s in seqs:
+            for v_key, v_lbl in [("anchor", "VTM-23.0 mặc định (Anchor)"), ("no_dbf", "Tắt DBF (--DeblockingFilterDisable=1)")]:
+                bp = out_dir / "bitstreams" / "RA" / v_key / f"{s['id']}__RA__{v_key}__QP32.bin"
+                bp.parent.mkdir(parents=True, exist_ok=True)
+                bp.write_bytes(b"BIN123")
+                rows_m.append({
+                    "Sequence": s["id"], "Config": "RA", "Biến thể thành phần": v_lbl,
+                    "variant_key": v_key, "QP": 32, "num_frames": n, "rec_chroma": 420,
+                    "bin_relpath": bp.relative_to(out_dir).as_posix(), "bin_bytes": 6,
+                    "Bitrate (bpp)": "0.010000", "Enc Time (s)": "1.000", "PSNR (dB)": "40.0000",
+                })
+        pd.DataFrame(rows_m).to_csv(manifest_path, index=False, encoding="utf-8-sig")
+
+        cfg = {
+            "paths": {"vtm_dir": str(tmp_p), "yuv_dir": str(tmp_p), "ann_dir": str(ann_dir), "out_dir": str(out_dir), "tmp_yuv_dir": None},
+            "experiment": {"use_decoder_app": False, "qps": [32]},
+            "execution": {"workers": 1, "delete_rec_yuv": True, "keep_bitstreams": True, "device": "cpu"},
+            "annotations": {"format": "auto", "bt709_min_height": 720},
+            "models": models_cfg,
+        }
+
+        class MockBatchDet(BaseFrozenDetector):
+            def __init__(self, display_name: str, batch_size: int = 2):
+                super().__init__(display_name=display_name, device="cpu", batch_size=batch_size, use_fp16=False)
+                self.batch_sizes_seen = []
+
+            def predict_frame(self, rgb_uint8, image_id):
+                return [{"image_id": image_id, "category_id": 1, "bbox": [10.0, 10.0, 20.0, 20.0], "score": 0.99}]
+
+            def predict_batch(self, rgb_frames, image_ids):
+                self.batch_sizes_seen.append(len(rgb_frames))
+                return super().predict_batch(rgb_frames, image_ids)
+
+        # Verify decode_yuv_to_rgb_frames + evaluate_rgb_frames parity
+        test_yuv = tmp_p / "batch_test.yuv"
+        write_yuv_frames(test_yuv, frames, chroma_format=420)
+        rgb_list = decode_yuv_to_rgb_frames(test_yuv, w, h, n, chroma_format=420, bit_depth=8)
+        assert len(rgb_list) == n and rgb_list[0].shape == (h, w, 3)
+
+        import json as _json
+        gt_path = tmp_p / "gt.json"
+        gt_path.write_text(_json.dumps({
+            "images": [{"id": i, "width": w, "height": h, "file_name": f"{i:05d}.png"} for i in range(n)],
+            "annotations": [{"id": i + 1, "image_id": i, "category_id": 1, "bbox": [10, 10, 20, 20], "area": 400, "iscrowd": 0} for i in range(n)],
+            "categories": [{"id": 1, "name": "person"}],
+        }), encoding="utf-8")
+        from src.ai_detectors import _load_from_coco_json
+        coco_gt = _load_from_coco_json(gt_path, seqs[0], n)
+        det_b = MockBatchDet("Test", batch_size=2)
+        sc_rgb = det_b.evaluate_rgb_frames(rgb_list, coco_gt)
+        sc_yuv = det_b.evaluate_yuv_video(test_yuv, w, h, n, 420, 8, coco_gt)
+        assert abs(sc_rgb["mAP"] - 1.0) < 1e-4 and abs(sc_yuv["mAP"] - 1.0) < 1e-4
+        assert det_b.batch_sizes_seen == [2, 2, 1, 2, 2, 1], det_b.batch_sizes_seen
+
+        # Run shard 0 and shard 1 and confirm exact 2 + 2 disjoint coverage + 1x RGB decode
+        def fake_decode(**kwargs):
+            write_yuv_frames(kwargs["rec_yuv_path"], frames, chroma_format=420)
+
+        fake_dec_bin = tmp_p / "DecoderApp"
+        fake_dec_bin.write_bytes(b"")
+        shard_csvs = [out_dir / "s0.csv", out_dir / "s1.csv"]
+        decode_rgb_calls = []
+        orig_decode_rgb = decode_yuv_to_rgb_frames
+
+        def spy_decode_rgb(*args, **kwargs):
+            decode_rgb_calls.append(1)
+            return orig_decode_rgb(*args, **kwargs)
+
+        with mock.patch.object(rb, "decode_existing_bitstream", side_effect=fake_decode), \
+             mock.patch("src.ai_detectors.create_detector", side_effect=lambda mk, mc, device="cpu": MockBatchDet(mc["display_name"], 2)), \
+             mock.patch("src.ai_detectors.load_sfu_annotations", return_value=coco_gt), \
+             mock.patch("src.ai_detectors.decode_yuv_to_rgb_frames", side_effect=spy_decode_rgb):
+            for sidx, scsv in enumerate(shard_csvs):
+                rc = rb._execute_eval_only(
+                    cfg=cfg, seq_cfg={"sequences": seqs}, modes=["RA"], class_filter=None,
+                    seq_filter=None, var_filter=None, qps=[32], model_filter=None,
+                    manifest_path=manifest_path, csv_path=scsv, decoder_bin=fake_dec_bin,
+                    overwrite=True, var_cfg=var_cfg, shard_index=sidx, num_shards=2,
+                )
+                assert rc == 0
+
+        df0 = pd.read_csv(shard_csvs[0], encoding="utf-8-sig")
+        df1 = pd.read_csv(shard_csvs[1], encoding="utf-8-sig")
+        assert len(df0) == 4 and len(df1) == 4, (len(df0), len(df1))
+        # Each anchor bitstream (2 total) should trigger decode_yuv_to_rgb_frames exactly ONCE
+        assert len(decode_rgb_calls) == 2, f"Expected 2 RGB decodes, got {len(decode_rgb_calls)}"
+        keys0 = set(zip(df0["Sequence"], df0["Biến thể thành phần"], df0["Model"]))
+        keys1 = set(zip(df1["Sequence"], df1["Biến thể thành phần"], df1["Model"]))
+        assert keys0.isdisjoint(keys1), "Shards overlapped!"
+        assert len(keys0 | keys1) == 8, "Missing shard rows!"
+    print("[PASS] test_table2b_scoping_sharding_and_rgb_batching")
+
+
 def main() -> int:
     _setup_utf8_stdout()
     test_yuv_and_psnr()
@@ -512,6 +643,7 @@ def main() -> int:
     test_bdrate_and_vtm_runner()
     test_full_analysis_and_plots()
     test_two_phase_encode_eval_only()
+    test_table2b_scoping_sharding_and_rgb_batching()
     print("\nALL SYNTHETIC PIPELINE TESTS PASSED!")
     return 0
 

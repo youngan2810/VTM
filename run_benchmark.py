@@ -163,16 +163,41 @@ def _resolve_device(requested: str) -> str:
     return requested
 
 
+DEFAULT_TABLE_2B_KEYS: Set[str] = {
+    "anchor",
+    "no_sao_alf",
+    "scaling_hvs",
+    "chroma_drop",
+    "mtt_depth_1",
+}
+
+
+def _get_table_2b_keys(var_cfg: Optional[dict]) -> Set[str]:
+    if not var_cfg:
+        return set(DEFAULT_TABLE_2B_KEYS)
+    keys = {str(v["key"]) for v in var_cfg.get("variants", []) if v.get("in_table_2b", False)}
+    return keys if keys else set(DEFAULT_TABLE_2B_KEYS)
+
+
 def _select_models_for_mode(
     models_cfg: dict,
     mode: str,
     model_filter: Optional[Set[str]],
+    variant_key: Optional[str] = None,
+    table_2b_keys: Optional[Set[str]] = None,
 ) -> List[Tuple[str, dict]]:
     selected = []
     for key, cfg in models_cfg.items():
         if not cfg.get("enabled", True):
             continue
         if model_filter and key not in model_filter and cfg["display_name"] not in model_filter:
+            continue
+        if (
+            cfg.get("only_table_2b", False)
+            and variant_key is not None
+            and table_2b_keys is not None
+            and variant_key not in table_2b_keys
+        ):
             continue
         allowed_modes = [m.upper() for m in cfg.get("run_on_modes", ["RA", "AI", "LD"])]
         if mode.upper() in allowed_modes:
@@ -219,6 +244,7 @@ def _build_job_plan(
         and (not seq_filter or s["id"] in seq_filter or s["name"] in seq_filter)
     ]
 
+    table_2b_keys = _get_table_2b_keys(var_cfg)
     jobs: List[dict] = []
     for mode in modes:
         mode_u = mode.upper()
@@ -226,8 +252,7 @@ def _build_job_plan(
             raise ValueError(f"Unknown mode '{mode_u}'. Expected RA, AI, or LD.")
         mode_spec = var_cfg["modes"][mode_u]
         cfg_path = vtm_dir / mode_spec["cfg_file"]
-        mode_models = _select_models_for_mode(cfg["models"], mode_u, model_filter)
-        if not mode_models:
+        if not _select_models_for_mode(cfg["models"], mode_u, model_filter):
             continue
 
         for variant in var_cfg["variants"]:
@@ -235,6 +260,15 @@ def _build_job_plan(
             if var_filter and v_key not in var_filter:
                 continue
             if mode_u not in [m.upper() for m in variant["modes"]]:
+                continue
+            mode_models = _select_models_for_mode(
+                cfg["models"],
+                mode_u,
+                model_filter,
+                variant_key=v_key,
+                table_2b_keys=table_2b_keys,
+            )
+            if not mode_models:
                 continue
 
             v_flags, input_chroma, rec_chroma, needs_y400 = resolve_variant_spec(
@@ -983,9 +1017,15 @@ def _execute_eval_only(
     csv_path: Path,
     decoder_bin: Path,
     overwrite: bool,
+    var_cfg: Optional[dict] = None,
+    shard_index: int = 0,
+    num_shards: int = 1,
 ) -> int:
     """Phase 2 (GPU): decode existing .bin bitstreams from encode_manifest.csv and score frozen AI detectors."""
-    from src.ai_detectors import create_detector, load_sfu_annotations
+    from src.ai_detectors import create_detector, decode_yuv_to_rgb_frames, load_sfu_annotations
+
+    if num_shards < 1 or not (0 <= shard_index < num_shards):
+        raise ValueError(f"Invalid shard settings: shard_index={shard_index}, num_shards={num_shards}")
 
     out_dir = Path(cfg["paths"]["out_dir"])
     tmp_yuv_dir = Path(cfg["paths"]["tmp_yuv_dir"]) if cfg["paths"].get("tmp_yuv_dir") else (out_dir / "tmp_yuv")
@@ -994,6 +1034,7 @@ def _execute_eval_only(
     bt709_min_h = int(cfg.get("annotations", {}).get("bt709_min_height", 720))
     delete_rec_yuv = bool(cfg["execution"].get("delete_rec_yuv", True))
     device = _resolve_device(str(cfg["execution"].get("device", "cuda")))
+    table_2b_keys = _get_table_2b_keys(var_cfg)
 
     m_rows = _load_manifest_rows(manifest_path)
     if not m_rows:
@@ -1026,7 +1067,13 @@ def _execute_eval_only(
             continue
         if var_filter and v_key not in var_filter:
             continue
-        mode_models = _select_models_for_mode(cfg["models"], mode_u, model_filter)
+        mode_models = _select_models_for_mode(
+            cfg["models"],
+            mode_u,
+            model_filter,
+            variant_key=v_key,
+            table_2b_keys=table_2b_keys,
+        )
         missing_models = [
             (mk, mc) for mk, mc in mode_models
             if (seq_id, mode_u, v_lbl, qp, mc["display_name"]) not in existing
@@ -1048,6 +1095,20 @@ def _execute_eval_only(
             "psnr_y": float(row["PSNR (dB)"]),
             "models": missing_models,
         })
+
+    # Balance shards by descending work weight (num_models * pixels)
+    eval_items.sort(
+        key=lambda it: (
+            -len(it["models"]) * int(it["seq"]["width"]) * int(it["seq"]["height"]),
+            it["seq_id"],
+            it["mode"],
+            it["variant_key"],
+            it["qp"],
+        )
+    )
+    if num_shards > 1:
+        eval_items = [it for i, it in enumerate(eval_items) if i % num_shards == shard_index]
+        print(f"[SHARD] Shard {shard_index}/{num_shards} -> {len(eval_items)} bitstream jobs")
 
     print(f"[EVAL-ONLY] Pending bitstream jobs: {len(eval_items)} | Device: {device}")
     if not eval_items:
@@ -1073,6 +1134,7 @@ def _execute_eval_only(
     start_time = time.perf_counter()
 
     for idx, item in enumerate(eval_items, 1):
+        item_t0 = time.perf_counter()
         seq = item["seq"]
         stem = f"{item['seq_id']}__{item['mode']}__{item['variant_key']}__QP{item['qp']}"
         rec_yuv_path = tmp_yuv_dir / f"{stem}_eval_rec.yuv"
@@ -1097,38 +1159,60 @@ def _execute_eval_only(
             )
             coco_gt = coco_cache[(item["seq_id"], item["num_frames"])]
             rows_to_write = []
-            for mk, mc in item["models"]:
-                scores = detectors[mk].evaluate_yuv_video(
-                    rec_yuv_path=rec_yuv_path,
-                    width=int(seq["width"]),
-                    height=int(seq["height"]),
-                    num_frames=item["num_frames"],
-                    chroma_format=item["rec_chroma"],
-                    bit_depth=int(seq.get("bit_depth", 8)),
-                    coco_gt=coco_gt,
-                    bt709_min_height=bt709_min_h,
-                )
-                map_str = f"{scores['mAP']:.5f}" if math.isfinite(scores["mAP"]) else "N/A"
-                aps_str = f"{scores['AP_S']:.5f}" if math.isfinite(scores["AP_S"]) else "N/A"
-                rows_to_write.append({
-                    "Sequence": item["seq_id"],
-                    "Config": item["mode"],
-                    "Biến thể thành phần": item["variant_label"],
-                    "QP": item["qp"],
-                    "Bitrate (bpp)": f"{item['bpp']:.6f}",
-                    "Enc Time (s)": f"{item['enc_time_sec']:.3f}",
-                    "PSNR (dB)": f"{item['psnr_y']:.4f}",
-                    "Model": mc["display_name"],
-                    "mAP": map_str,
-                    "AP_S (vật nhỏ)": aps_str,
-                    "HOTA / IDSW": "N/A",
-                })
+            can_reuse_rgb = len(item["models"]) > 1 and all(
+                hasattr(detectors[mk], "evaluate_rgb_frames") for mk, _ in item["models"]
+            )
+            rgb_frames = None
+            try:
+                if can_reuse_rgb:
+                    rgb_frames = decode_yuv_to_rgb_frames(
+                        rec_yuv_path=rec_yuv_path,
+                        width=int(seq["width"]),
+                        height=int(seq["height"]),
+                        num_frames=item["num_frames"],
+                        chroma_format=item["rec_chroma"],
+                        bit_depth=int(seq.get("bit_depth", 8)),
+                        bt709_min_height=bt709_min_h,
+                    )
+                for mk, mc in item["models"]:
+                    if rgb_frames is not None:
+                        scores = detectors[mk].evaluate_rgb_frames(rgb_frames, coco_gt)
+                    else:
+                        scores = detectors[mk].evaluate_yuv_video(
+                            rec_yuv_path=rec_yuv_path,
+                            width=int(seq["width"]),
+                            height=int(seq["height"]),
+                            num_frames=item["num_frames"],
+                            chroma_format=item["rec_chroma"],
+                            bit_depth=int(seq.get("bit_depth", 8)),
+                            coco_gt=coco_gt,
+                            bt709_min_height=bt709_min_h,
+                        )
+                    map_str = f"{scores['mAP']:.5f}" if math.isfinite(scores["mAP"]) else "N/A"
+                    aps_str = f"{scores['AP_S']:.5f}" if math.isfinite(scores["AP_S"]) else "N/A"
+                    rows_to_write.append({
+                        "Sequence": item["seq_id"],
+                        "Config": item["mode"],
+                        "Biến thể thành phần": item["variant_label"],
+                        "QP": item["qp"],
+                        "Bitrate (bpp)": f"{item['bpp']:.6f}",
+                        "Enc Time (s)": f"{item['enc_time_sec']:.3f}",
+                        "PSNR (dB)": f"{item['psnr_y']:.4f}",
+                        "Model": mc["display_name"],
+                        "mAP": map_str,
+                        "AP_S (vật nhỏ)": aps_str,
+                        "HOTA / IDSW": "N/A",
+                    })
+            finally:
+                if rgb_frames is not None:
+                    del rgb_frames
             _append_csv_rows(csv_path, rows_to_write, csv_lock)
+            item_dt = time.perf_counter() - item_t0
             elapsed = time.perf_counter() - start_time
             eta = (elapsed / idx) * (len(eval_items) - idx)
             print(
                 f"[{idx:>4}/{len(eval_items)}] EVAL {item['mode']} | {item['variant_key']:<14} | "
-                f"{item['seq_id']:<26} | QP={item['qp']} | ETA={_format_duration(eta)}",
+                f"{item['seq_id']:<26} | QP={item['qp']} | m={len(item['models'])} | t={item_dt:.1f}s | ETA={_format_duration(eta)}",
                 flush=True,
             )
         except Exception as exc:
@@ -1172,6 +1256,10 @@ def parse_args() -> argparse.Namespace:
                         help="Phase 1 (CPU-only): encode bitstreams + PSNR-Y into encode_manifest.csv (no PyTorch needed)")
     parser.add_argument("--eval-only", action="store_true",
                         help="Phase 2 (GPU): decode .bin from encode_manifest.csv and score frozen AI detectors")
+    parser.add_argument("--shard-index", type=int, default=0,
+                        help="0-based shard index for balanced multi-GPU --eval-only runs")
+    parser.add_argument("--num-shards", type=int, default=1,
+                        help="Total number of shards for balanced multi-GPU --eval-only runs")
     parser.add_argument("--overwrite", action="store_true", help="Ignore existing CSV and restart from scratch")
     return parser.parse_args()
 
@@ -1230,6 +1318,7 @@ def main() -> int:
             cfg=cfg, seq_cfg=seq_cfg, modes=modes, class_filter=class_filter,
             seq_filter=seq_filter, var_filter=var_filter, qps=qps, model_filter=model_filter,
             manifest_path=manifest_path, csv_path=csv_path, decoder_bin=dec_bin, overwrite=args.overwrite,
+            var_cfg=var_cfg, shard_index=args.shard_index, num_shards=args.num_shards,
         )
 
     if args.dry_run:
