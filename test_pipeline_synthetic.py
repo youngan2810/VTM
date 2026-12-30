@@ -407,7 +407,24 @@ def test_full_analysis_and_plots() -> None:
         with Image.open(p) as im:
             dpi = im.info.get("dpi", (0, 0))
             assert dpi[0] >= 299 and dpi[1] >= 299, f"Expected >=300 dpi for {p}, got {dpi}"
-    print(f"[PASS] test_full_analysis_and_plots ({len(rows)} rows -> Excel 4 sheets + 3 PNG 300 dpi)")
+
+    # Verify Table-2b scoping (aux models only on the 5 in_table_2b variants) leaves ZERO N/A cells
+    t2b_labels = {v["label"] for v in variants if v.get("in_table_2b", False)}
+    df_scoped = df[(df["Model"] == "Faster R-CNN") | (df["Biến thể thành phần"].isin(t2b_labels))].copy()
+    scoped_csv = art_dir / "ket_qua_chi_tiet_scoped.csv"
+    df_scoped.to_csv(scoped_csv, index=False, encoding="utf-8-sig")
+    scoped_out_dir = art_dir / "scoped_check"
+    scoped_outputs = run_analysis(csv_path=scoped_csv, config_path=BENCH_ROOT / "config.yaml", out_dir=scoped_out_dir)
+    wb_s = openpyxl.load_workbook(scoped_outputs["excel"])
+    ws2_s = wb_s["Bang_2_Tong_Hop"]
+    ws2b_s = wb_s["Bang_2b_Doi_Chung_Model"]
+    assert ws2_s.max_row == len(variants) + 1, f"Expected {len(variants)} rows in Bang 2, got {ws2_s.max_row - 1}"
+    assert ws2b_s.max_row == len(t2b_labels) + 1, f"Expected {len(t2b_labels)} rows in Bang 2b, got {ws2b_s.max_row - 1}"
+    for r_idx in range(2, ws2b_s.max_row + 1):
+        for c_idx in range(2, 5):
+            val = str(ws2b_s.cell(r_idx, c_idx).value)
+            assert val not in ("N/A", "nan", "None", ""), f"Bang 2b missing cell at ({r_idx},{c_idx}): {val}"
+    print(f"[PASS] test_full_analysis_and_plots ({len(rows)} rows + scoped Table-2b check -> Excel 4 sheets + 3 PNG 300 dpi)")
 
 
 def test_two_phase_encode_eval_only() -> None:

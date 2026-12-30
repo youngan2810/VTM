@@ -505,7 +505,7 @@ class FasterRCNNX101Detector(BaseFrozenDetector):
         config_name: str = "COCO-Detection/faster_rcnn_X_101_32x8d_FPN_3x.yaml",
         score_thresh: float = 0.05,
         device: str = "cuda",
-        batch_size: int = 6,
+        batch_size: int = 4,
         use_fp16: bool = True,
     ) -> None:
         super().__init__(display_name=display_name, device=device, batch_size=batch_size, use_fp16=use_fp16)
@@ -550,16 +550,26 @@ class FasterRCNNX101Detector(BaseFrozenDetector):
         torch = self._torch
         batched_inputs = []
         for rgb in rgb_frames:
-            bgr = rgb[:, :, ::-1]
+            bgr = rgb[:, :, ::-1].copy()
             h, w = bgr.shape[:2]
             img = self.predictor.aug.get_transform(bgr).apply_image(bgr)
-            tensor = torch.as_tensor(img.astype("float32").transpose(2, 0, 1))
+            tensor = torch.as_tensor(np.ascontiguousarray(img.astype("float32").transpose(2, 0, 1)))
             batched_inputs.append({"image": tensor, "height": h, "width": w})
 
         try:
             with torch.no_grad(), _autocast_ctx(self.device, self.use_fp16):
                 raw_outputs = self.predictor.model(batched_inputs)
         except RuntimeError as exc:
+            if "out of memory" in str(exc).lower() and len(rgb_frames) > 1:
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                mid = max(1, len(rgb_frames) // 2)
+                self.batch_size = min(self.batch_size, mid)
+                print(f"[WARN] {self.display_name} CUDA OOM at batch={len(rgb_frames)}; splitting batch -> {self.batch_size}.")
+                return (
+                    self.predict_batch(rgb_frames[:mid], image_ids[:mid])
+                    + self.predict_batch(rgb_frames[mid:], image_ids[mid:])
+                )
             if not self.use_fp16:
                 raise
             if not self._fp16_warned:
@@ -666,6 +676,16 @@ class UltralyticsFrozenDetector(BaseFrozenDetector):
             with self._torch.no_grad():
                 results = self.model.predict(**kwargs)
         except RuntimeError as exc:
+            if "out of memory" in str(exc).lower() and len(rgb_frames) > 1:
+                if self._torch.cuda.is_available():
+                    self._torch.cuda.empty_cache()
+                mid = max(1, len(rgb_frames) // 2)
+                self.batch_size = min(self.batch_size, mid)
+                print(f"[WARN] {self.display_name} CUDA OOM at batch={len(rgb_frames)}; splitting batch -> {self.batch_size}.")
+                return (
+                    self.predict_batch(rgb_frames[:mid], image_ids[:mid])
+                    + self.predict_batch(rgb_frames[mid:], image_ids[mid:])
+                )
             if not use_half:
                 raise
             if not self._fp16_warned:
@@ -711,7 +731,7 @@ class TorchvisionFasterRCNNDetector(BaseFrozenDetector):
         display_name: str,
         score_thresh: float = 0.05,
         device: str = "cuda",
-        batch_size: int = 6,
+        batch_size: int = 4,
         use_fp16: bool = True,
     ) -> None:
         super().__init__(display_name=display_name, device=device, batch_size=batch_size, use_fp16=use_fp16)
@@ -751,6 +771,16 @@ class TorchvisionFasterRCNNDetector(BaseFrozenDetector):
             with torch.no_grad(), _autocast_ctx(self.device, self.use_fp16):
                 outputs = self.model(tensors)
         except RuntimeError as exc:
+            if "out of memory" in str(exc).lower() and len(rgb_frames) > 1:
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                mid = max(1, len(rgb_frames) // 2)
+                self.batch_size = min(self.batch_size, mid)
+                print(f"[WARN] {self.display_name} CUDA OOM at batch={len(rgb_frames)}; splitting batch -> {self.batch_size}.")
+                return (
+                    self.predict_batch(rgb_frames[:mid], image_ids[:mid])
+                    + self.predict_batch(rgb_frames[mid:], image_ids[mid:])
+                )
             if not self.use_fp16:
                 raise
             if not self._fp16_warned:
@@ -794,7 +824,7 @@ def create_detector(model_key: str, model_cfg: dict, device: str = "cuda") -> Ba
             config_name=model_cfg["config_name"],
             score_thresh=float(model_cfg.get("score_thresh", 0.05)),
             device=device,
-            batch_size=int(model_cfg.get("batch_size", 6)),
+            batch_size=int(model_cfg.get("batch_size", 4)),
             use_fp16=use_fp16,
         )
     if backend == "torchvision_fasterrcnn":
